@@ -450,11 +450,34 @@ void MainWindow::cancelEditing() {
 }
 
 void MainWindow::applySearch(const QString &text) {
+    const QString searchText = text.trimmed();
 
+    for (int row = 0; row < m_taskTable->rowCount(); ++row) {
+        const QString title = m_taskTable->item(row, 1)->text();
+        const QString subject = m_taskTable->item(row, 2)->text();
+        const bool matches = title.contains(searchText, Qt::CaseInsensitive) ||
+							 subject.contains(searchText, Qt::CaseInsensitive);
+        m_taskTable->setRowHidden(row, !matches);
+    }
 }
 
 void MainWindow::updateStatistics() {
+    QSqlQuery query(m_databaseManager.database());
+    if (!query.exec(QStringLiteral(
+			"SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0) "
+            "FROM tasks"))) {
+        return;
+    }
 
+    if (query.next()) {
+        const int total = query.value(0).toInt();
+        const int completed = query.value(1).toInt();
+        const int pending = total - completed;
+
+        m_totalLabel->setText(QStringLiteral("Łączna liczba zadań: %1").arg(total));
+        m_completedLabel->setText(QStringLiteral("Zrobione: %1").arg(completed));
+        m_pendingLabel->setText(QStringLiteral("Niezrobione: %1").arg(pending));
+    }
 }
 
 void MainWindow::clearForm() {
