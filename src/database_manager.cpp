@@ -78,5 +78,32 @@ QString DatabaseManager::databaseFilePath() const {
 }
 
 bool DatabaseManager::createTables() {
+    QString errorText;
 
+	{
+        QSqlQuery query(m_database);
+        const QString createTasksTable = QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS tasks ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "title TEXT NOT NULL, "
+            "subject TEXT NOT NULL DEFAULT '', "
+            "deadline TEXT NOT NULL, "
+            "priority INTEGER NOT NULL DEFAULT 2, "
+            "status INTEGER NOT NULL DEFAULT 0"
+            ")");
+
+        if (!query.exec(createTasksTable)) {
+            errorText = query.lastError().text();
+        } else if (!query.exec(QStringLiteral(
+						"CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON tasks(deadline)"))) {
+            errorText = query.lastError().text();
+        }
+    }
+
+    if (!errorText.isEmpty()) {
+        m_lastError = QStringLiteral("Could not create the tasks table or index: %1").arg(errorText);
+        return false;
+    }
+
+    return true;
 }
