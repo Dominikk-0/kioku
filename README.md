@@ -1,2 +1,2 @@
 # Kioku
-Podróbka popularnej aplikacji "Anki"
+Aplikacja pozwalająca śledzić swoją naukę i terminy.
