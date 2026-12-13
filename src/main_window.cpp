@@ -22,6 +22,16 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+namespace {
+	QString priorityName(int priority) {
+		switch (priority) {
+			case 1:  return QStringLiteral("Mały");
+			case 3:  return QStringLiteral("Wysoki");
+			default: return QStringLiteral("Średni");
+		}
+	}
+}
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 	setWindowTitle(QStringLiteral("Kioku - Kalendarz nauki"));
     resize(1000, 700);
@@ -214,27 +224,229 @@ void MainWindow::createInterface() {
 }
 
 void MainWindow::loadTasks() {
+    m_taskTable->setRowCount(0);
 
+    QSqlQuery query(m_databaseManager.database());
+	if (!query.exec(QStringLiteral(
+			"SELECT id, title, subject, deadline, priority, status "
+			"FROM tasks ORDER BY date(deadline), id DESC"))) {
+		QMessageBox::warning(this,
+			QStringLiteral("Error bazy danych"),
+			QStringLiteral("Nie udało się wczytać zadań:\n%1").arg(query.lastError().text()));
+		return;
+    }
+
+    while (query.next()) {
+        const int row = m_taskTable->rowCount();
+        m_taskTable->insertRow(row);
+
+        const int id = query.value(0).toInt();
+        const QString title = query.value(1).toString();
+        const QString subject = query.value(2).toString();
+        const QString deadline = query.value(3).toString();
+        const int priority = query.value(4).toInt();
+        const int status = query.value(5).toInt();
+
+        const QDate parsedDate = QDate::fromString(deadline, Qt::ISODate);
+        const QString displayDate = parsedDate.isValid()
+            ? parsedDate.toString(QStringLiteral("dd MMM yyyy"))
+            : deadline;
+
+        m_taskTable->setItem(row, 0, new QTableWidgetItem(QString::number(id)));
+        m_taskTable->setItem(row, 1, new QTableWidgetItem(title));
+        m_taskTable->setItem(row, 2, new QTableWidgetItem(subject));
+        m_taskTable->setItem(row, 3, new QTableWidgetItem(displayDate));
+
+        auto* priorityItem = new QTableWidgetItem(priorityName(priority));
+        if (priority == 3) {
+            priorityItem->setForeground(QBrush(QColor(QStringLiteral("#b91c1c"))));
+		} else if (priority == 1) {
+            priorityItem->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
+		} else {
+            priorityItem->setForeground(QBrush(QColor(QStringLiteral("#a16207"))));
+		}
+        m_taskTable->setItem(row, 4, priorityItem);
+
+        auto* statusItem = new QTableWidgetItem(
+            status == 2 ? QStringLiteral("Zrobiony") : QStringLiteral("Niezrobiony"));
+        if (status == 2) {
+            statusItem->setForeground(QBrush(QColor(QStringLiteral("#15803d"))));
+		}
+        m_taskTable->setItem(row, 5, statusItem);
+
+        m_taskTable->setRowHeight(row, 32);
+    }
+
+    applySearch(m_searchEdit->text());
+    updateStatistics();
 }
 
 void MainWindow::saveTask() {
+    const QString title = m_titleEdit->text().trimmed();
+    const QString subject = m_subjectEdit->text().trimmed();
 
+    if (title.isEmpty()) {
+        QMessageBox::information(this,
+            QStringLiteral("Brak nazwy zadania"),
+            QStringLiteral("Proszę podać nazwę zadanio."));
+        m_titleEdit->setFocus();
+        return;
+    }
+
+    QSqlQuery query(m_databaseManager.database());
+
+    if (m_editingTaskId >= 0) {
+        query.prepare(QStringLiteral(
+            "UPDATE tasks SET title = :title, subject = :subject, "
+            "deadline = :deadline, priority = :priority WHERE id = :id"));
+        query.bindValue(QStringLiteral(":id"), m_editingTaskId);
+    } else {
+        query.prepare(QStringLiteral(
+            "INSERT INTO tasks (title, subject, deadline, priority, status) "
+            "VALUES (:title, :subject, :deadline, :priority, 0)"));
+    }
+
+    query.bindValue(QStringLiteral(":title"), title);
+    query.bindValue(QStringLiteral(":subject"), subject);
+    query.bindValue(QStringLiteral(":deadline"), m_deadlineEdit->date().toString(Qt::ISODate));
+    query.bindValue(QStringLiteral(":priority"), m_priorityCombo->currentData().toInt());
+
+    if (!query.exec()) {
+        QMessageBox::warning(this,
+			QStringLiteral("Error bazy danych"),
+            QStringLiteral("Nie udało się zapisać zadania:\n%1").arg(query.lastError().text()));
+        return;
+    }
+
+    const bool wasEditing = (m_editingTaskId >= 0);
+    cancelEditing();
+    loadTasks();
+
+    statusBar()->showMessage(wasEditing
+		? QStringLiteral("Zadanie zaktualizowane.")
+        : QStringLiteral("Zadanie dodane."),
+		3000);
 }
 
 void MainWindow::editSelectedTask() {
+    const int row = m_taskTable->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this,
+			QStringLiteral("Nie wybrano zadania."),
+			QStringLiteral("Wybierz zadanie do edycji."));
+        return;
+    }
 
+    const int taskId = m_taskTable->item(row, 0)->text().toInt();
+
+    QSqlQuery query(m_databaseManager.database());
+    query.prepare(QStringLiteral(
+        "SELECT title, subject, deadline, priority FROM tasks WHERE id = :id"));
+    query.bindValue(QStringLiteral(":id"), taskId);
+
+    if (!query.exec() || !query.next()) {
+        QMessageBox::warning(this,
+			QStringLiteral("Error bazy danych"),
+            QStringLiteral("Nie można pobrać wybranego zadania:\n%1").arg(query.lastError().text()));
+        return;
+    }
+
+    m_editingTaskId = taskId;
+    m_titleEdit->setText(query.value(0).toString());
+    m_subjectEdit->setText(query.value(1).toString());
+
+    const QDate deadline = QDate::fromString(query.value(2).toString(), Qt::ISODate);
+    if (deadline.isValid()) {
+        m_deadlineEdit->setDate(deadline);
+	}
+
+    const int priorityIndex = m_priorityCombo->findData(query.value(3).toInt());
+    if (priorityIndex >= 0) {
+        m_priorityCombo->setCurrentIndex(priorityIndex);
+	}
+
+    m_saveButton->setText(QStringLiteral("Zapisz zmiany"));
+    m_cancelButton->show();
+    m_titleEdit->setFocus();
+    statusBar()->showMessage(QStringLiteral("Edytuję wybrane zadanie."), 3000);
+}
+
+void MainWindow::deleteSelectedTask() {
+    const int row = m_taskTable->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this,
+			QStringLiteral("Nie wybrano zadania"),
+			QStringLiteral("Wybierz zadanie do usunięcia."));
+        return;
+    }
+
+    const int taskId = m_taskTable->item(row, 0)->text().toInt();
+    const QString taskTitle = m_taskTable->item(row, 1)->text();
+
+    const auto answer = QMessageBox::question(
+        this,
+        QStringLiteral("Usuń zadanie"),
+        QStringLiteral("Czy jesteś pewny, że chcesz usunąć '%1'?").arg(taskTitle),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+
+    if (answer != QMessageBox::Yes) {
+        return;
+	}
+
+    QSqlQuery query(m_databaseManager.database());
+    query.prepare(QStringLiteral("DELETE FROM tasks WHERE id = :id"));
+    query.bindValue(QStringLiteral(":id"), taskId);
+
+    if (!query.exec()) {
+        QMessageBox::warning(this,
+			QStringLiteral("Error bazy danych"),
+            QStringLiteral("Nie można usunąć zadania:\n%1").arg(query.lastError().text()));
+        return;
+    }
+
+    if (m_editingTaskId == taskId) {
+        cancelEditing();
+	}
+
+    loadTasks();
+    statusBar()->showMessage(QStringLiteral("Zadanie usunięte"), 3000);
 }
 
 void MainWindow::toggleSelectedTaskStatus() {
+    const int row = m_taskTable->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this,
+			QStringLiteral("Nie wybrano zadania"),
+			QStringLiteral("Wybierz zadanie, które chcesz oznaczyć jako zrobione lub niezrobione."));
+        return;
+    }
 
+    const int taskId = m_taskTable->item(row, 0)->text().toInt();
+
+    QSqlQuery query(m_databaseManager.database());
+    query.prepare(QStringLiteral(
+        "UPDATE tasks SET status = CASE WHEN status = 2 THEN 0 ELSE 2 END "
+        "WHERE id = :id"));
+    query.bindValue(QStringLiteral(":id"), taskId);
+
+    if (!query.exec()) {
+        QMessageBox::warning(this,
+            QStringLiteral("Error bazy danych"),
+			QStringLiteral("Nie można zaktualizować statusu zadania:\n%1")
+                                 .arg(query.lastError().text()));
+        return;
+    }
+
+    loadTasks();
+    statusBar()->showMessage(QStringLiteral("Status zadania zaktualizowany."), 3000);
 }
 
 void MainWindow::cancelEditing() {
-
-}
-
-void MainWindow::clearForm() {
-
+    m_editingTaskId = -1;
+    clearForm();
+    m_saveButton->setText(QStringLiteral("Dodaj zadanie"));
+    m_cancelButton->hide();
 }
 
 void MainWindow::applySearch(const QString &text) {
@@ -244,3 +456,11 @@ void MainWindow::applySearch(const QString &text) {
 void MainWindow::updateStatistics() {
 
 }
+
+void MainWindow::clearForm() {
+    m_titleEdit->clear();
+    m_subjectEdit->clear();
+    m_deadlineEdit->setDate(QDate::currentDate());
+    m_priorityCombo->setCurrentIndex(1);
+}
+
